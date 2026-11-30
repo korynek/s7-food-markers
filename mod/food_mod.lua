@@ -1,9 +1,12 @@
 
--- ===== S7 FOOD MOD v1.1 (singleplayer only) =====
+-- ===== S7 FOOD MOD v1.2 (singleplayer only) =====
 -- Appended to the Local.lua map script. Ctrl+Shift+G toggles food markers.
 -- Every base building with a food setting gets an icon: plain food = plain icon, fancy food = fancy icon,
 -- no food = no icon. Base buildings: Residence, Noble Residence, Farm, Lodge, Mountain Shelter.
 -- Workshops have no food setting of their own; they use the setting of the base building they are attached to.
+-- Stock section: current stock of plain food (Bread + Fish) and fancy food (Meat), summed from the game's
+-- top bar numbers (LogicStats.GetGoodCount), and the real change over the last 30 s, 1 min and 3 min of game time
+-- (stock now minus stock then; shorter while data is collected after the panel is turned on).
 do
     local ICON_Z = 700               -- icon height above the building position (world units)
     local RESCAN_MS = 500            -- live update interval while the markers are on
@@ -17,12 +20,26 @@ do
         { group = "Lodge",          label = "Lodge" },
         { group = "Shelter",        label = "Mountain Shelter" },
     }
+    -- stock rows: plain food = Bread + Fish, fancy food = Meat (profiles\goods.lua: DeclarePlainFood / DeclareFancyFood)
+    local STOCK = {
+        { key = "plain", label = "Plain", icon = "PlainFood", goods = { "Bread", "Fish" } },
+        { key = "fancy", label = "Fancy", icon = "FancyFood", goods = { "Meat" } },
+    }
+    local START_DELAY_MS = 2000                    -- wait after the loading screen is gone before doing anything
+    -- change columns: stock now minus stock W game seconds ago; until W seconds of data exist, the oldest
+    -- sample is used and the header shows the real time span
+    local WINDOWS = { { sec = 30, label = "30 s" }, { sec = 60, label = "1 min" }, { sec = 180, label = "3 min" } }
+    local MIN_SPAN = 5                           -- show a change only after this many game seconds of data
 
     local G = _G
     local function g(n) return rawget(G, n) end   -- _G is protected: reading a missing global would throw
     local S = { frame = nil, bg = nil, widgets = {}, sig = nil, on = false, marks = {}, bound = false, err = nil,
                 timer = 0, lastScan = -1e9, counts = nil, info = "", step = "start", busy = false, dead = false,
-                logged = {}, useCo = false }
+                logged = {}, useCo = false,
+                stockSec = nil,      -- game second of the newest sample
+                samples = {},        -- { t = game second, s = { plain = n, fancy = n } }, oldest first, at most 3 min
+                stockNow = {},
+                readyAt = nil }      -- real time (ms) from which the mod may work after a loading screen
 
     -- diagnostics go to the game log (Documents\THE SETTLERS 7 - History Edition\Logfiles) via Game.Write
     local UIt = rawget(G, "UI")
@@ -41,7 +58,7 @@ do
     local cocreate = type(co) == "table" and rawget(co, "create") or nil
     local coresume = type(co) == "table" and rawget(co, "resume") or nil
     local function ty(n) return type(rawget(G, n)) end
-    log("load v1.1 desktop=" .. ty("desktop") .. " frame=" .. ty("frame") .. " label=" .. ty("label") ..
+    log("load v1.2 desktop=" .. ty("desktop") .. " frame=" .. ty("frame") .. " label=" .. ty("label") ..
         " scw=" .. ty("streetConnectionWarnings") .. " loadingScreen=" .. ty("loadingScreen") ..
         " game=" .. ty("game") .. " Data=" .. ty("Data") .. " UI=" .. type(UIt))
 
@@ -72,6 +89,30 @@ do
         S.widgets[#S.widgets + 1] = img
     end
 
+    -- Change over a window: stock now minus the sample w.sec game seconds ago (or the oldest sample while
+    -- less data exists). Returns the change per good and the real span in game seconds, or nil (too little data).
+    local function windowChange(w)
+        local n = #S.samples
+        if n == 0 then return nil end
+        local newest = S.samples[n].t
+        local base = S.samples[1]   -- oldest sample while less than w.sec of data exists
+        for i = n, 1, -1 do         -- newest sample that is at least w.sec old (seconds can be skipped at high speed)
+            if S.samples[i].t <= newest - w.sec then base = S.samples[i]; break end
+        end
+        local span = newest - base.t
+        if span < MIN_SPAN then return nil end
+        local d = {}
+        for _, c in ipairs(STOCK) do d[c.key] = (S.stockNow[c.key] or base.s[c.key]) - base.s[c.key] end
+        return d, span
+    end
+
+    local function windowHeader(w, span)
+        if span and span < w.sec then
+            return "last " .. g("math").floor(span / 60) .. ":" .. g("string").format("%02d", span % 60)
+        end
+        return "last " .. w.label
+    end
+
     local function render()
         if not S.frame then return end
         local rows = {}
@@ -84,6 +125,19 @@ do
         -- rebuild the widgets only when the content changed
         local sig = (S.on and "1" or "0") .. (S.bound and "b" or "") .. (S.err or "") .. S.info .. (S.counts and "c" or "")
         for _, r in ipairs(rows) do sig = sig .. "|" .. r[1] .. r[2] .. "/" .. r[3] end
+        local changes = {}
+        if S.on then
+            for wi, w in ipairs(WINDOWS) do
+                local d, span = windowChange(w)
+                changes[wi] = { d = d, header = windowHeader(w, span) }
+                sig = sig .. "|" .. changes[wi].header
+            end
+            for _, c in ipairs(STOCK) do
+                local k = c.key
+                sig = sig .. "|" .. k .. (S.stockNow[k] or "?")
+                for wi = 1, #WINDOWS do sig = sig .. "/" .. (changes[wi].d and changes[wi].d[k] or "c") end
+            end
+        end
         if sig == S.sig then return end
         S.sig = sig
         local ui, D = g("ui"), g("Data")
@@ -123,6 +177,50 @@ do
                 if col2 + ICON + GAP + w > right then right = col2 + ICON + GAP + w end
             end
             y = y + #rows * ROW + 2
+        end
+        if S.on then
+            -- stock section: icon + name | now | change over the last 30 s | 1 min | 3 min
+            local ROW = ICON + 2
+            y = y + 4
+            local headY = y
+            local _, hw, hh = addLabel(x0, headY, C.gold .. "Stock")
+            y = y + hh + 2
+            local nameW = hw
+            for i, c in ipairs(STOCK) do
+                local ry = y + (i - 1) * ROW
+                addIcon(x0, ry, D.Goods[c.icon])   -- same icons as the building table above
+                local _, w = addLabel(x0 + ICON + GAP, ry + 2, C.white .. c.label)
+                if ICON + GAP + w > nameW then nameW = ICON + GAP + w end
+            end
+            local colNow = x0 + nameW + 14
+            local _, nowHeadW = addLabel(colNow, headY, C.gray .. "now")
+            local nowW = nowHeadW
+            for i, c in ipairs(STOCK) do
+                local _, w = addLabel(colNow, y + (i - 1) * ROW + 2, C.white .. (S.stockNow[c.key] or "?"))
+                if w > nowW then nowW = w end
+            end
+            -- change columns: green +n, red -n, gray 0 (the game font has no arrow glyphs)
+            local col = colNow + nowW + 14
+            for wi = 1, #WINDOWS do
+                local ch = changes[wi]
+                local _, colW = addLabel(col, headY, C.gray .. ch.header)
+                for i, c in ipairs(STOCK) do
+                    local text
+                    if not ch.d then
+                        text = C.gray .. "collecting data"
+                    else
+                        local d = ch.d[c.key]
+                        if d > 0 then text = C.green .. "+" .. d
+                        elseif d < 0 then text = C.red .. d
+                        else text = C.gray .. "0" end
+                    end
+                    local _, w = addLabel(col, y + (i - 1) * ROW + 2, text)
+                    if w > colW then colW = w end
+                end
+                if col + colW > right then right = col + colW end
+                col = col + colW + 14
+            end
+            y = y + #STOCK * ROW + 2
         end
         local extra = S.err and ("ERROR: " .. S.err) or (S.info ~= "" and S.info or nil)
         if extra then
@@ -256,9 +354,39 @@ do
         end
     end
 
+    -- current stock as the game's top bar shows it (gameInfo.lua uses village.getGoodCount = LogicStats.GetGoodCount)
+    -- per stock row: sum of its goods (plain = Bread + Fish, fancy = Meat)
+    local function readStock()
+        local LS, D, player = g("LogicStats"), g("Data"), g("GUI").GetCurrentPlayer()
+        local t = {}
+        for _, c in ipairs(STOCK) do
+            local n = 0
+            for _, k in ipairs(c.goods) do n = n + LS.GetGoodCount(D.Goods[k], player) end
+            t[c.key] = n
+        end
+        return t
+    end
+
+    -- Called every frame while the panel is ON (nothing is read while it is OFF).
+    -- Once per game second: store a stock sample and drop samples older than the longest window.
+    -- No samples are added while game time stands still.
+    local function stockTick()
+        local sec = g("math").floor(g("Game").GetGameTime() / 1000)
+        if sec == S.stockSec then return end
+        S.stockSec = sec
+        local now = readStock()
+        S.stockNow = now
+        local smp = S.samples
+        smp[#smp + 1] = { t = sec, s = now }
+        local maxSec = WINDOWS[#WINDOWS].sec
+        while #smp > 1 and smp[2].t <= sec - maxSec do g("table").remove(smp, 1) end
+        render()
+    end
+
     local function refresh()
         local list, counts = scan()
         S.counts = counts
+        S.stockNow = readStock()
         syncMarks(list)
         render()
     end
@@ -267,14 +395,22 @@ do
         safe(function()
             if isMP() then return end
             S.on = not S.on
+            -- the change windows start fresh at every ON (no data is collected while OFF)
+            S.samples, S.stockSec = {}, nil
             if S.on then refresh() else clearMarks(); S.counts = nil; render() end
         end)
     end
 
     local function onFrame()
         step("onFrame")
-        local ls = g("loadingScreen")   -- do nothing until the loading screen is gone
-        if ls and ls.isCreated and ls.isCreated() then return end
+        local ls = g("loadingScreen")   -- do nothing while a loading screen is shown
+        if ls and ls.isCreated and ls.isCreated() then S.readyAt = nil; return end
+        local gm0 = g("game")           -- do nothing while the game is not running (game.destroy sets started=false)
+        if not gm0 or rawget(gm0, "started") ~= true then return end
+        local nowReal = g("Game").GetRealTime()
+        if S.readyAt == nil then S.readyAt = nowReal + START_DELAY_MS end
+        if nowReal < S.readyAt then return end   -- let the game settle after loading
+        step("started")
         if isMP() then
             clearMarks()
             if S.frame then g("ui").hide(S.frame) end
@@ -289,6 +425,7 @@ do
             render()
         end
         step("update")
+        if S.on then stockTick() end
         S.timer = S.timer + g("system").getFrameDuration()
         if S.on and S.timer - S.lastScan > RESCAN_MS then
             S.lastScan = S.timer

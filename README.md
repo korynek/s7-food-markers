@@ -1,9 +1,10 @@
 # s7-food-markers
 
-Food markers for **The Settlers 7 - History Edition** (singleplayer). Version **1.1**.
+Food markers for **The Settlers 7 - History Edition** (singleplayer). Version **1.2**.
 
 Press **Ctrl+Shift+G** in a game: every building with a food setting gets an icon of that food above it,
-and a small table in the top left counts the buildings per type and food.
+and a small table in the top left counts the buildings per type and food and shows your food stock and how
+it changed over the last 30 seconds, 1 minute and 3 minutes.
 
 > **Disclaimer.** Unofficial fan mod, not affiliated with, endorsed or supported by Ubisoft or Blue Byte.
 > Use at your own risk: the scripts change game files on your computer (with a backup and SHA256 checks).
@@ -59,7 +60,7 @@ What you will see (about 15-20 seconds; paths depend on your folders):
 ```
 Backup of the original: ...\data\backup\Maps.bba
 wrote ...\data\build\Maps.bba: 858 entries, 13 replaced
-Installed Maps.bba  SHA256 583AFDC22E4DD016C375468CD737D4D5780356129994A36B1C190490684AF92C
+Installed Maps.bba  SHA256 176FCDBA69E55CAECB036F75B8B68B85317179DF6694805DB0E0B6F541581B0D
 ```
 
 The backup line appears only the first time.
@@ -145,6 +146,12 @@ If anything goes wrong, **Verify files** in Ubisoft Connect always restores the 
 - Top-left panel: `Food ON/OFF` and one row per building type with food set: name | plain icon + count |
   fancy icon + count. Types without any food set are hidden.
 - Live: a change in the building's food panel shows within 0.5 s.
+- Stock section below the table, one row for **Plain** food (Bread + Fish) and one for **Fancy** food (Meat):
+  - `now`: the current stock, the same number as in the game's top bar
+  - `last 30 s`, `last 1 min`, `last 3 min`: the real change of the stock over that much game time
+    (stock now minus stock then), green when it grows, red when it falls, gray when it stays the same
+  - the columns start filling when you turn the panel on; until a column has its full time, its header
+    shows the time it covers so far (for example `last 0:45`)
 - Maps: skirmish **Moorach** and all **12 campaign missions**.
 
 ## Tested and not tested
@@ -154,18 +161,14 @@ If anything goes wrong, **Verify files** in Ubisoft Connect always restores the 
 | version 1.1 on Moorach: icons on all 5 building types, counts, live update, hiding rows without food, toggle key | tested in the game |
 | version 1.1 in campaign mission 12 | tested in the game (1.0 also with a loaded save) |
 | version 1.1 in campaign mission 12 with saving and loading | tested in the game (4 loads in one session, no errors) |
+| stock section (Plain / Fancy, change over time) on Moorach and in campaign mission 12 | tested in the game |
 | campaign missions 1-11 | not tested (same kind of script) |
 | intro skip | tested in the game |
 | install, restore, reinstall after "Verify files", refusing unknown files | tested on a copy of the game files, Python 3.13 |
 | other screen resolutions than 1920x1200 | not tested (panel position may differ) |
 | multiplayer | not tested; the mod switches itself off there; restore the originals before playing online |
 
-Known freeze: once the game froze while loading a save of campaign mission 12 for the second time
-(the computer had to be restarted). The game log shows no error from the mod, and the mod only waits for
-the loading screen while a map loads. A later session with 4 loads of the same mission had no problem.
-The cause is unknown; it may or may not be related to the mod.
-
-Expected SHA256 of the game files after installing: `Maps.bba` = `583AFDC22E4DD016C375468CD737D4D5780356129994A36B1C190490684AF92C`,
+Expected SHA256 of the game files after installing: `Maps.bba` = `176FCDBA69E55CAECB036F75B8B68B85317179DF6694805DB0E0B6F541581B0D`,
 `Interface.bba` without intro = `56D1E881D81C609E161F875C7BCC8137BE93F719F41D357725107AD71F3AAF11`.
 
 ## Known issues and limits
@@ -176,8 +179,13 @@ Expected SHA256 of the game files after installing: `Maps.bba` = `583AFDC22E4DD0
 - The panel position is tuned for 1920x1200 (`TEXT_X`, `TEXT_Y` in `mod\food_mod.lua`).
 - The icon height is the same for all building types (`ICON_Z` in `mod\food_mod.lua`).
 - With many Noble Residences there are many bread icons (plain food is their default).
+- The stock counts goods as soon as they are produced, also before they reach a storehouse. The change
+  columns include one-time costs and gains too (recruiting, trade, rewards).
 - After the skipped videos the camera fly-in with the logo stays (the game checks the profile there).
   It can be clicked away after 10 s.
+- The game may occasionally freeze (the picture stops, the music goes on). If it happens, end it with
+  Task Manager (Ctrl+Alt+Del > Task Manager > end `Settlers7R`) or press Win+R and run
+  `taskkill /im Settlers7R.exe /f`.
 
 ---
 
@@ -222,6 +230,8 @@ folder, plus the project's `data\` folder. You can also set the game folder with
   mod hits an error it shows it in the panel and switches itself off; the game keeps running.
 - An error escaping a per-frame hook can keep the loading screen up forever, which is why the mod does
   nothing until the loading screen is gone.
+- The stock is read once per second of game time (while the panel is on) and kept for 3 minutes; each change
+  column is the stock now minus the stock that many seconds ago.
 
 ---
 
@@ -245,7 +255,8 @@ This is how we built it, in our own words:
 Where to change things:
 
 - `mod/food_mod.lua`: `TYPES` (which building types are scanned and their labels), `ICON_Z` (icon height),
-  `RESCAN_MS` (update interval), `TEXT_X`/`TEXT_Y` (panel position), the colors in `C`.
+  `RESCAN_MS` (update interval), `TEXT_X`/`TEXT_Y` (panel position), the colors in `C`, `STOCK` (which goods
+  are summed in the stock rows), `WINDOWS` (the time spans of the change columns).
 - `scripts/mod-install.ps1`: `$targets` (which map scripts get the mod).
 - To build something new, start from a copy of `mod/food_mod.lua`, keep the structure (error protection,
   waiting for the loading screen, singleplayer check) and change what it shows.
@@ -285,6 +296,8 @@ Remove such things from logs and screenshots before posting.
 
 ## Versions
 
+- **1.2**: stock section (Plain / Fancy food: stock now and change over the last 30 s, 1 min, 3 min);
+  the mod waits after loading screens and stays idle while the game shuts down
 - **1.1**: all 5 base building types (added Farm, Lodge, Mountain Shelter), English text, panel as a table with icons
 - **1.0**: Residence and Noble Residence
 
