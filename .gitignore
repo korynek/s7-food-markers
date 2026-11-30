@@ -1,0 +1,4 @@
+# backups, builds and work files made from your game copy - never commit these
+data/
+*.bba
+__pycache__/

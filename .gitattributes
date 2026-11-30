@@ -1,0 +1,2 @@
+# keep files byte-exact (the mod file is checked by hash against the version tested in the game)
+* -text
